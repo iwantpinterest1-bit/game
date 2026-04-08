@@ -3,104 +3,163 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Tablet ADOFAI</title>
+    <title>ADOFAI Entry Final</title>
     <style>
-        body { margin: 0; background: #000; overflow: hidden; font-family: sans-serif; color: white; touch-action: none; }
-        #ui { position: absolute; top: 20px; width: 100%; text-align: center; pointer-events: none; z-index: 10; }
-        .lvl { font-size: 24px; font-weight: bold; color: #00ffcc; }
-        .combo { font-size: 18px; opacity: 0.8; }
-        canvas { display: block; width: 100vw; height: 100vh; }
-        /* 터치 안내 문구 */
-        #touch-hint { position: absolute; bottom: 30px; width: 100%; text-align: center; opacity: 0.5; font-size: 14px; }
+        body { margin: 0; background: #000; overflow: hidden; font-family: 'Arial', sans-serif; touch-action: none; -webkit-user-select: none; }
+        #game-ui { position: absolute; top: 10%; width: 100%; text-align: center; color: white; pointer-events: none; z-index: 10; }
+        .stage-name { font-size: 2rem; font-weight: 900; text-shadow: 0 0 15px rgba(255,255,255,0.5); }
+        .combo { font-size: 1.5rem; color: #ffd700; font-weight: bold; margin-top: 10px; }
+        canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
     </style>
 </head>
 <body>
 
-<div id="ui">
-    <div id="lvlText" class="lvl">STAGE 1</div>
+<div id="game-ui">
+    <div id="stageText" class="stage-name">READY?</div>
     <div id="comboText" class="combo">COMBO 0</div>
 </div>
-
-<div id="touch-hint">화면 어디든 터치하여 플레이하세요!</div>
 <canvas id="gameCanvas"></canvas>
 
 <script>
     const canvas = document.getElementById('gameCanvas');
     const ctx = canvas.getContext('2d');
+    let w, h, dpr;
 
-    // 1. 태블릿 해상도 대응
+    // 1. 화면 해상도 보정 (태블릿 선명도)
     function resize() {
-        canvas.width = window.innerWidth * window.devicePixelRatio;
-        canvas.height = window.innerHeight * window.devicePixelRatio;
-        ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        dpr = window.devicePixelRatio || 1;
+        w = window.innerWidth;
+        h = window.innerHeight;
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+        ctx.scale(dpr, dpr);
     }
     window.addEventListener('resize', resize);
     resize();
 
-    // 레벨 데이터
+    // --- 엔트리 스타일 맵 (0:우, 1:상, 2:하, 3:좌) ---
     const levels = [
-        { name: "WELCOME", path: [0,0,0,0,0], speed: 0.05, color: "#42a5f5" },
-        { name: "ZIG-ZAG", path: [0,1,0,2,0,1,0,2], speed: 0.07, color: "#66bb6a" },
-        { name: "CLIMB", path: [1,0,1,0,1,0,1,0], speed: 0.09, color: "#ffa726" },
-        { name: "FINAL", path: [0,1,2,0,1,2,0,1,2,0], speed: 0.12, color: "#ef5350" }
+        { name: "LEVEL 1", path: [0,0,0,0,0], speed: 0.07, color: "#3498db" },
+        { name: "LEVEL 2", path: [0,1,0,2,0,1,0,2], speed: 0.09, color: "#2ecc71" },
+        { name: "LEVEL 3", path: [0,0,1,1,3,3,2,2,0], speed: 0.11, color: "#f1c40f" }
     ];
 
-    let curLvl = 0;
-    let combo = 0;
-    let rotation = 0;
-    let currentTileIdx = 0;
-    let tiles = [];
-    const tileSize = 80;
-    const orbitRadius = 45;
+    let curLvl = 0, combo = 0, currentTileIdx = 0, rotation = 0;
+    let tiles = [], particles = [], camX = 0, camY = 0, shake = 0;
+    const tileSize = 100, orbitRadius = 50;
 
-    function buildMap(idx) {
-        tiles = [];
-        let x = 0, y = 0;
-        tiles.push({x, y});
+    function initLevel(idx) {
+        tiles = []; let x = 0, y = 0;
+        tiles.push({ x, y, size: 80 });
         levels[idx].path.forEach(dir => {
-            if(dir === 0) x += tileSize;
-            else if(dir === 1) y -= tileSize;
-            else if(dir === 2) y += tileSize;
-            tiles.push({x, y});
+            if(dir === 0) x += tileSize; else if(dir === 1) y -= tileSize;
+            else if(dir === 2) y += tileSize; else if(dir === 3) x -= tileSize;
+            tiles.push({ x, y, size: 80 });
         });
-        currentTileIdx = 0;
-        rotation = 0;
-        updateUI();
+        currentTileIdx = 0; rotation = 0;
+        document.getElementById('stageText').innerText = levels[idx].name;
     }
 
-    function updateUI() {
-        document.getElementById('lvlText').innerText = levels[curLvl].name;
-        document.getElementById('lvlText').style.color = levels[curLvl].color;
+    initLevel(curLvl);
+    let pivot = { x: tiles[0].x, y: tiles[0].y };
+    let activePlanet = 1;
+
+    // 2. 입력 처리 함수 (터치/클릭 통합)
+    function handleInput(e) {
+        // 이벤트 기본 동작 중단 (스크롤 방지)
+        if (e) {
+            if (e.cancelable) e.preventDefault();
+        }
+
+        const next = tiles[currentTileIdx + 1];
+        if(!next) return;
+
+        const orbitX = pivot.x + Math.cos(rotation) * orbitRadius;
+        const orbitY = pivot.y + Math.sin(rotation) * orbitRadius;
+        const dist = Math.sqrt((orbitX - next.x)**2 + (orbitY - next.y)**2);
+
+        if(dist < 55) { // 판정 여유 확대 (태블릿 배려)
+            currentTileIdx++;
+            pivot = { x: next.x, y: next.y };
+            rotation += Math.PI; 
+            activePlanet = 1 - activePlanet;
+            combo++;
+            shake = 8;
+            next.size = 120; // 타일 애니메이션
+            if(navigator.vibrate) navigator.vibrate(20); 
+        } else {
+            combo = 0; currentTileIdx = 0; shake = 20;
+            pivot = { x: tiles[0].x, y: tiles[0].y };
+            camX = pivot.x; camY = pivot.y;
+        }
         document.getElementById('comboText').innerText = `COMBO ${combo}`;
     }
 
-    buildMap(curLvl);
-    let pivot = { x: tiles[0].x, y: tiles[0].y };
-    let activePlanet = 1;
-    let camX = 0, camY = 0;
+    // 3. 터치 이벤트 강제 활성화
+    canvas.addEventListener('touchstart', handleInput, { passive: false });
+    canvas.addEventListener('mousedown', (e) => { if(e.button === 0) handleInput(); }); // PC 마우스용
+    window.addEventListener('keydown', (e) => { if(!e.repeat) handleInput(); });
 
     function draw() {
-        ctx.fillStyle = "rgba(0,0,0,0.3)"; // 잔상 효과
-        ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, w, h);
 
         const lvl = levels[curLvl];
         camX += (pivot.x - camX) * 0.1;
         camY += (pivot.y - camY) * 0.1;
+        const sx = (Math.random() - 0.5) * shake;
+        const sy = (Math.random() - 0.5) * shake;
+        shake *= 0.85;
 
         ctx.save();
-        ctx.translate(window.innerWidth/2 - camX, window.innerHeight/2 - camY);
+        ctx.translate(w/2 - camX + sx, h/2 - camY + sy);
 
-        // 타일 그리기
+        // 그리드
+        ctx.strokeStyle = "rgba(255,255,255,0.05)";
+        for(let i = -1000; i <= 2000; i += 100) {
+            ctx.beginPath(); ctx.moveTo(i, -1000); ctx.lineTo(i, 2000); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(-1000, i); ctx.lineTo(2000, i); ctx.stroke();
+        }
+
+        // 타일
         tiles.forEach((t, i) => {
-            ctx.fillStyle = i <= currentTileIdx ? lvl.color : "#333";
+            const isPassed = i <= currentTileIdx;
+            ctx.fillStyle = isPassed ? lvl.color : "#222";
             ctx.beginPath();
-            ctx.roundRect(t.x - 30, t.y - 30, 60, 60, 10);
+            ctx.roundRect(t.x - t.size/2, t.y - t.size/2, t.size, t.size, 10);
             ctx.fill();
+            if(t.size > 80) t.size -= 2;
         });
 
-        // 행성 물리
+        // 궤도 및 행성
         rotation += lvl.speed;
         const orbitX = pivot.x + Math.cos(rotation) * orbitRadius;
         const orbitY = pivot.y + Math.sin(rotation) * orbitRadius;
 
-        // 연결
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(pivot.x, pivot.y); ctx.lineTo(orbitX, orbitY); ctx.stroke();
+
+        drawCircle(pivot.x, pivot.y, activePlanet === 1 ? "#00d2ff" : "#ff4757");
+        drawCircle(orbitX, orbitY, activePlanet === 1 ? "#ff4757" : "#00d2ff");
+
+        ctx.restore();
+
+        if(currentTileIdx === tiles.length - 1) {
+            curLvl = (curLvl + 1) % levels.length;
+            initLevel(curLvl);
+            pivot = { x: tiles[0].x, y: tiles[0].y };
+        }
+        requestAnimationFrame(draw);
+    }
+
+    function drawCircle(x, y, color) {
+        ctx.fillStyle = color;
+        ctx.shadowBlur = 15; ctx.shadowColor = color;
+        ctx.beginPath(); ctx.arc(x, y, 16, 0, Math.PI*2); ctx.fill();
+        ctx.shadowBlur = 0;
+    }
+
+    draw();
+</script>
+</body>
+</html>
